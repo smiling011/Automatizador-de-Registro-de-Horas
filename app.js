@@ -7,7 +7,7 @@ const DEFAULTS = {
   funcionalSin: 'Camilo Garcia Analista PMO', proyectoSin: 'Servicio al cliente', tipoSin: 'Sin número de gestión',
   estado: 'Finalizado', causa: 'Integraciones', escalo: 'NO', casuistica: 'Configuración', criticidad: 'Baja',
   camHoras: 4, pmoLJ: 4.5, pmoV: 4, inicio: 7.5, finLJ: 17, finV: 16.5,
-  procesos: ['Flujos', 'Clases APEX', 'LWC', 'Configuracion'], procesoDef: 'Configuracion', matrizPref: ['IN', 'SR'], iaList: ['Agent Vibes', 'Coworker', 'Claude'], quitarNumeral: true, enterasConDecimal: false,
+  procesos: ['Flujos', 'Clases APEX', 'LWC', 'Configuracion'], procesoDef: 'Configuracion', matrizPref: ['IN', 'SR'], hojaAjustar: true, almuerzoIni: 13, almuerzoFin: 14, iaList: ['Agent Vibes', 'Coworker', 'Claude'], quitarNumeral: true, enterasConDecimal: false,
   tipos: {
     IN: { tipo: 'Incidente', proyecto: 'Field Service', camaleom: true },
     SR: { tipo: 'Solicitud de servicio', proyecto: 'Servicio al cliente', camaleom: true }
@@ -33,25 +33,99 @@ function findCode(desc) {
   const m = /#?\b([A-Za-z]{2,4})(\d{5,})\b/.exec(desc);
   return m ? { prefix: m[1].toUpperCase(), code: m[1].toUpperCase() + m[2] } : null;
 }
+function diasMes(m, y) { return new Date(y, m, 0).getDate(); }
 function parseLog(text) {
   const entries = [], errors = [];
   let date = null;
-  const dre = /^\s*(\d{1,2})\/(\d{1,2})\/(\d{4})\s*$/;
+  const dre = /^\s*(\d{1,2})\s*[\/\-.]\s*(\d{1,2})\s*[\/\-.]\s*(\d{2,4})\s*$/;
   const ere = /^\s*(\d{1,2}):(\d{2})\s*([ap]\.?m\.?)?\s*[-–—]\s*(\d{1,2}):(\d{2})\s*([ap]\.?m\.?)?\s*\|\s*(.+?)\s*$/i;
   text.split(/\r?\n/).forEach((ln, i) => {
     const t = ln.trim();
     if (!t || /^-{3,}$/.test(t)) return;
     let m = ln.match(dre);
-    if (m) { date = pad(m[1]) + '/' + pad(m[2]) + '/' + m[3]; return; }
+    if (m) {
+      const d = +m[1], mo = +m[2], ys = m[3], y = +ys;
+      if (ys.length !== 4) { date = null; errors.push({ line: i + 1, text: t, msg: 'Fecha mal escrita: el año debe tener 4 dígitos (¿' + pad(d) + '/' + pad(mo) + '/20' + ys.slice(-2) + '?)' }); return; }
+      if (mo < 1 || mo > 12 || d < 1 || d > diasMes(mo, y)) { date = null; errors.push({ line: i + 1, text: t, msg: 'Fecha inválida: ese día no existe en el calendario (usa dd/mm/aaaa)' }); return; }
+      date = pad(d) + '/' + pad(mo) + '/' + ys; return;
+    }
     m = ln.match(ere);
-    if (!m) { errors.push({ line: i + 1, text: t, msg: 'No reconozco el formato' }); return; }
-    if (!date) { errors.push({ line: i + 1, text: t, msg: 'Falta la fecha encima' }); return; }
+    if (!m) {
+      if (t.indexOf('|') < 0 && /\d+\s*[\/\-.]\s*\d+/.test(t)) { date = null; errors.push({ line: i + 1, text: t, msg: 'Fecha mal escrita: usa dd/mm/aaaa, por ejemplo 20/11/2026' }); return; }
+      errors.push({ line: i + 1, text: t, msg: 'No reconozco el formato (esperaba 07:30am - 08:30am | descripción)' }); return;
+    }
+    if (!date) { errors.push({ line: i + 1, text: t, msg: 'Falta una fecha válida encima' }); return; }
     const a1 = m[3], a2 = m[6];
     const s = toMin(m[1], m[2], a1 || a2), e = toMin(m[4], m[5], a2 || a1);
-    if (e <= s) { errors.push({ line: i + 1, text: t, msg: 'La hora final no es mayor que la inicial' }); return; }
-    entries.push({ date, start: s, end: e, dur: (e - s) / 60, desc: m[7].replace(/\s+/g, ' '), id: date + '|' + s });
+    if (e <= s) {
+      const sug = e + 720 > s && e + 720 < 1440 ? ' ¿Quisiste hasta ' + fmtTime(e + 720) + '?' : (s - 720 >= 0 ? ' ¿Quisiste desde ' + fmtTime(s - 720) + '?' : '');
+      errors.push({ line: i + 1, text: t, msg: 'La hora final no es mayor que la inicial (revisa am/pm).' + sug }); return;
+    }
+    entries.push({ date, start: s, end: e, dur: (e - s) / 60, desc: m[7].replace(/\s+/g, ' '), id: date + '|' + s, line: i + 1 });
   });
   return { entries, errors };
+}
+/* si una actividad empieza antes de que termine la anterior, se recorta su inicio para no contar tiempo doble */
+function corregirCruces(entries) {
+  const byDay = {};
+  entries.forEach(e => { e.cruce = null; (byDay[e.date] = byDay[e.date] || []).push(e); });
+  Object.keys(byDay).forEach(d => {
+    const list = byDay[d].slice().sort((a, b) => a.start - b.start);
+    let prev = null;
+    list.forEach(e => {
+      if (prev && e.start < prev.end && e.end > prev.end) {
+        e.cruce = { linea: prev.line, desde: e.start, hasta: prev.end };
+        e.start = prev.end; e.dur = (e.end - e.start) / 60; e.id = e.date + '|' + e.start;
+      }
+      if (!prev || e.end > prev.end) prev = e;
+    });
+  });
+  return entries;
+}
+/* alertas de horarios y fechas (no impiden el cálculo) */
+function revisar(entries, cfg, hoy) {
+  const al = [];
+  entries.forEach(e => {
+    const j = jornada(e.date, cfg);
+    if (e.start < j.ini || e.end > j.fin) {
+      let sug = null;
+      for (const [ds, de] of [[720, 0], [0, 720], [-720, 0], [0, -720], [720, 720], [-720, -720]]) {
+        const s = e.start + ds, en = e.end + de;
+        if (s >= j.ini && en <= j.fin && en > s) { sug = [s, en]; break; }
+      }
+      al.push({ line: e.line, date: e.date, msg: fmtTime(e.start) + ' - ' + fmtTime(e.end) + ' queda fuera de la jornada (' + fmtTime(j.ini) + ' a ' + fmtTime(j.fin) + ').' + (sug ? ' ¿Quisiste ' + fmtTime(sug[0]) + ' - ' + fmtTime(sug[1]) + '?' : ' Revisa am/pm.') });
+    }
+  });
+  entries.forEach(e => {
+    if (e.cruce) al.push({ line: e.line, date: e.date, msg: 'Se cruzaba con la línea ' + e.cruce.linea + ': empezaba ' + fmtTime(e.cruce.desde) + ' pero esa actividad termina ' + fmtTime(e.cruce.hasta) + '. Se ajustó a ' + fmtTime(e.start) + ' - ' + fmtTime(e.end) + ' (' + fmtNum(e.dur) + ' h). Si querías otra hora, corrígela.' });
+  });
+  const lI = Math.round(cfg.almuerzoIni * 60), lF = Math.round(cfg.almuerzoFin * 60);
+  const byDay = {};
+  entries.forEach(e => (byDay[e.date] = byDay[e.date] || []).push(e));
+  Object.keys(byDay).forEach(d => {
+    const list = byDay[d].slice().sort((a, b) => a.start - b.start);
+    const jj = jornada(d, cfg);
+    let cur = jj.ini;
+    list.forEach(e => {
+      if (e.start > cur) {
+        const piezas = [[cur, Math.min(e.start, lI)], [Math.max(cur, lF), e.start]];
+        if (cur >= lI && e.start <= lF) piezas.length = 0;            // todo el hueco cae en el almuerzo
+        piezas.forEach(([a, b]) => { if (b - a >= 5) al.push({ line: e.line, date: d, msg: 'Hueco sin registrar de ' + fmtTime(a) + ' a ' + fmtTime(b) + ' (fuera del almuerzo de ' + fmtTime(lI) + ' a ' + fmtTime(lF) + ').' }); });
+      }
+      if (e.start < lF && e.end > lI) al.push({ line: e.line, date: d, msg: 'Ocupa la hora de almuerzo (' + fmtTime(lI) + ' a ' + fmtTime(lF) + '). ¿Está bien?' });
+      cur = Math.max(cur, e.end);
+    });
+    let maxEnd = -1, maxLine = 0;
+    list.forEach(e => {
+      if (e.start < maxEnd) al.push({ line: e.line, date: d, msg: 'Se cruza con la línea ' + maxLine + ' (' + fmtTime(e.start) + ' empieza antes de que termine la anterior).' });
+      if (e.end > maxEnd) { maxEnd = e.end; maxLine = e.line; }
+    });
+    const w = weekday(d);
+    if (w === 0 || w === 6) al.push({ line: list[0].line, date: d, msg: 'Ese día es ' + DIAS[w] + '. ¿La fecha está bien?' });
+    const [dd, mm, yy] = d.split('/').map(Number);
+    if (hoy && new Date(yy, mm - 1, dd) > new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate())) al.push({ line: list[0].line, date: d, msg: 'Es una fecha futura. ¿Está bien escrita?' });
+  });
+  return al.sort((a, b) => a.line - b.line);
 }
 function enrich(entries, cfg) {
   entries.forEach(e => {
@@ -182,10 +256,10 @@ function buildSheet(entries, cfg, cases, labels) {
     const act = cfg.quitarNumeral ? e.desc.replace(/#(?=[A-Za-z]{2,4}\d{5,})/g, '') : e.desc;
     if (e.code) {
       const c = cases[e.code] || {};
-      r = [e.date, cfg.negocioCodigo, fmtNum(e.dur), cfg.consultor, e.type.proyecto, c.funcional || '', e.type.tipo, e.code, cfg.estado, c.creacion || '', c.maxima || '', act, cfg.causa, cfg.escalo, cfg.casuistica, cfg.criticidad];
+      r = [e.date, cfg.negocioCodigo, fmtNum(e.dh != null ? e.dh : e.dur), cfg.consultor, e.type.proyecto, c.funcional || '', e.type.tipo, e.code, cfg.estado, c.creacion || '', c.maxima || '', act, cfg.causa, cfg.escalo, cfg.casuistica, cfg.criticidad];
     } else {
       const lab = (labels && labels[e.id]) || guessLabel(e.desc);
-      r = [e.date, cfg.negocioSin, fmtNum(e.dur), cfg.consultor, cfg.proyectoSin, cfg.funcionalSin, cfg.tipoSin, lab, cfg.estado, 'No aplica', 'No aplica', act, cfg.causa, cfg.escalo, cfg.casuistica, cfg.criticidad];
+      r = [e.date, cfg.negocioSin, fmtNum(e.dh != null ? e.dh : e.dur), cfg.consultor, cfg.proyectoSin, cfg.funcionalSin, cfg.tipoSin, lab, cfg.estado, 'No aplica', 'No aplica', act, cfg.causa, cfg.escalo, cfg.casuistica, cfg.criticidad];
     }
     return { row: r, e };
   });
@@ -225,6 +299,27 @@ function buildMatriz(entries, cfg, mx) {
         row: [g.tipo, g.code, proceso, cfg.consultor, fmtNum(g.dur), ia, calc ? fmtAh(calc.ahorro) : '', calc ? String(calc.pct) : ''] };
     });
 }
+/* ---- total diario de la hoja: siempre 8,5 h (lun-jue) u 8 h (vie), nunca más ---- */
+function ajustarDias(entries, cfg) {
+  const days = {}, info = {};
+  entries.forEach(e => { e.dh = e.dur; (days[e.date] = days[e.date] || []).push(e); });
+  Object.keys(days).forEach(d => {
+    const list = days[d], total = list.reduce((a, e) => a + e.dur, 0);
+    const target = pmoTarget(d, cfg) + cfg.camHoras;
+    const inf = info[d] = { total, target, ajustado: false, imposible: false, parcial: false };
+    if (!cfg.hojaAjustar || Math.abs(total - target) < 1e-9) return;
+    const ultimo = Math.max(...list.map(e => e.end));
+    if (total < target && ultimo < jornada(d, cfg).fin) { inf.parcial = true; return; }   // día en curso: no se inventan horas
+    const a = allocate(list.map(e => e.dur), Math.round(target * 2), 1);
+    if (!a) { inf.imposible = true; return; }
+    list.forEach((e, i) => { e.dh = a[i] / 2; }); inf.ajustado = true;
+  });
+  return info;
+}
+/* actividades que empiezan antes o terminan después de la jornada laboral */
+function fueraJornada(entries, cfg) {
+  return entries.filter(e => { const j = jornada(e.date, cfg); return e.start < j.ini || e.end > j.fin; });
+}
 /*LOGIC_END*/
 
 /* ---------- almacenamiento ---------- */
@@ -262,7 +357,7 @@ function renderCases() {
   if (!S.entries.length && !S.errors.length) { el.innerHTML = ''; return; }
   let h = '';
   if (S.errors.length) {
-    h += '<div class="banner b"><b>' + S.errors.length + ' línea(s) sin reconocer</b> (no se incluyen):<br>' +
+    h += '<div class="banner b"><b>' + S.errors.length + ' línea(s) con problemas</b> (no se incluyen):<br>' +
       S.errors.map(e => 'Línea ' + e.line + ': ' + esc(e.text.slice(0, 80)) + ' — ' + e.msg).join('<br>') + '</div>';
   }
   const unk = [...new Set(S.entries.filter(e => e.unknownPrefix).map(e => e.unknownPrefix))];
@@ -307,12 +402,22 @@ function renderOutputs() {
   const el = $('s3');
   if (!S.entries.length) { el.innerHTML = ''; return; }
   const cfg = S.cfg;
+  S.dayInfo = ajustarDias(S.entries, cfg);
   const days = {};
   S.entries.forEach(e => (days[e.date] = days[e.date] || []).push(e));
   const dkeys = Object.keys(days).sort((a, b) => dateKey(a).localeCompare(dateKey(b)));
   let h = '';
   const unk = S.entries.filter(e => e.unknownPrefix).length;
   if (unk) h += '<div class="banner">Hay ' + unk + ' actividad(es) con un código sin registrar; se tratan como actividad sin código.</div>';
+  const alertas = revisar(S.entries, cfg, new Date());
+  if (alertas.length) h += '<div class="banner b"><b>' + alertas.length + ' alerta(s) en la bitácora</b> (revisa antes de copiar):<br>' +
+    alertas.map(a => 'Línea ' + a.line + ' (' + a.date + '): ' + esc(a.msg)).join('<br>') + '</div>';
+  Object.keys(S.dayInfo).forEach(d => {
+    const i = S.dayInfo[d];
+    if (i.imposible) h += '<div class="banner b">' + d + ': hay más actividades que bloques de 0,5 h en ' + fmtNum(i.target) + ' h; la hoja no se pudo ajustar.</div>';
+    else if (i.parcial) h += '<div class="note" style="margin-bottom:8px">' + d + ': día en curso, la hoja suma ' + fmtNum(i.total) + ' h de ' + fmtNum(i.target) + ' h; se completa cuando registres el resto.</div>';
+    else if (i.ajustado) h += '<div class="banner">' + d + ': la bitácora suma ' + fmtNum(i.total) + ' h; la hoja se ajustó a ' + fmtNum(i.target) + ' h.</div>';
+  });
   let missing = 0;
   S.entries.forEach(e => { if (e.code) { const c = S.cases[e.code] || {}; ['funcional', 'creacion', 'maxima'].forEach(f => { if (!c[f]) missing++; }); } });
   if (missing) h += '<div class="banner">Faltan ' + missing + ' dato(s) de casos (celdas resaltadas arriba). La hoja saldrá con esas celdas vacías.</div>';
@@ -353,6 +458,8 @@ function renderOutputs() {
   const colTexts = COLS.map((_, ci) => rows.map(r => r.row[ci]).join('\n'));
   h += '<div class="card"><h2>Hoja de cálculo <small>cada columna se copia por separado y se pega hacia abajo</small><span class="chip">' + rows.length + ' fila(s)</span>' +
     '<button class="sm" style="margin-left:auto" ' + cp(rows.map(r => r.row.join('\t')).join('\n')) + '>Copiar todas las filas</button></h2>';
+  const tot = {}; rows.forEach(r => { tot[r.e.date] = (tot[r.e.date] || 0) + (r.e.dh != null ? r.e.dh : r.e.dur); });
+  h += '<div class="note" style="margin-bottom:8px">Total por día en la hoja: ' + Object.keys(tot).map(d => d + ' → <b>' + fmtNum(tot[d]) + ' h</b>').join(' · ') + '</div>';
   h += '<div class="sheetwrap"><table><tr>' + COLS.map((c, i) => '<th>' + c + '<br><button class="sm" ' + cp(colTexts[i]) + '>Copiar columna</button></th>').join('') + '</tr>';
   rows.forEach(r => {
     h += '<tr>' + r.row.map((v, i) => '<td' + (i === 2 ? ' class="c"' : '') + (v === '' ? ' class="empty"' : '') + ' title="' + esc(v) + '">' + esc(v) + '</td>').join('') + '</tr>';
@@ -412,12 +519,13 @@ function renderSettings() {
     f('funcionalSin', 'Funcional sin código') + f('proyectoSin', 'Proyecto sin código') + f('tipoSin', 'Tipo sin código') +
     f('estado', 'Estado') + f('causa', 'Causa raíz') + f('escalo', '¿Se escaló?') + f('casuistica', 'Casuística') + f('criticidad', 'Criticidad') +
     f('camHoras', 'Horas Camaleom por día', 1) + f('pmoLJ', 'Horas PMO lunes a jueves', 1) + f('pmoV', 'Horas PMO viernes', 1) +
-    f('inicio', 'Inicio de jornada (7,5 = 7:30 am)', 1) + f('finLJ', 'Fin lunes a jueves (17 = 5:00 pm)', 1) + f('finV', 'Fin viernes (16,5 = 4:30 pm)', 1) + f('procesoDef', 'Proceso por defecto (matriz de IA)') +
+    f('inicio', 'Inicio de jornada (7,5 = 7:30 am)', 1) + f('finLJ', 'Fin lunes a jueves (17 = 5:00 pm)', 1) + f('finV', 'Fin viernes (16,5 = 4:30 pm)', 1) + f('almuerzoIni', 'Inicio almuerzo (13 = 1:00 pm)', 1) + f('almuerzoFin', 'Fin almuerzo (14 = 2:00 pm)', 1) + f('procesoDef', 'Proceso por defecto (matriz de IA)') +
     '<div><label>Procesos (separados por coma)</label><input type="text" data-cfglist="procesos" value="' + esc(c.procesos.join(', ')) + '"></div>' +
     '<div><label>Prefijos que van a la matriz de IA</label><input type="text" data-cfglist="matrizPref" value="' + esc(c.matrizPref.join(', ')) + '"></div>' +
     '<div><label>IA disponibles (igual que en la matriz)</label><input type="text" data-cfglist="iaList" value="' + esc(c.iaList.join(', ')) + '"></div></div>' +
     '<div class="row"><label class="ck"><input type="checkbox" data-cfgck="quitarNumeral"' + (c.quitarNumeral ? ' checked' : '') + '> Quitar el # de los códigos en la hoja</label>' +
-    '<label class="ck"><input type="checkbox" data-cfgck="enterasConDecimal"' + (c.enterasConDecimal ? ' checked' : '') + '> Camaleom: horas enteras como 1,0</label></div>' +
+    '<label class="ck"><input type="checkbox" data-cfgck="enterasConDecimal"' + (c.enterasConDecimal ? ' checked' : '') + '> Camaleom: horas enteras como 1,0</label>' +
+    '<label class="ck"><input type="checkbox" data-cfgck="hojaAjustar"' + (c.hojaAjustar ? ' checked' : '') + '> La hoja siempre suma 8,5 h (viernes 8 h)</label></div>' +
     '<h2 style="margin-top:16px;font-size:14px">Tipos de código</h2><table><tr><th style="width:70px">Prefijo</th><th>Tipo de requerimiento</th><th>Proyecto</th><th style="width:110px">Va a Camaleom</th><th style="width:40px"></th></tr>';
   Object.keys(c.tipos).forEach(p => {
     const t = c.tipos[p];
@@ -434,7 +542,7 @@ function process() {
   const text = $('log').value;
   save('log', text);
   const r = parseLog(text);
-  S.entries = enrich(r.entries, S.cfg); S.errors = r.errors; S.camOv = {};
+  S.entries = corregirCruces(enrich(r.entries, S.cfg)); S.errors = r.errors; S.camOv = {};
   $('procMsg').textContent = S.entries.length ? S.entries.length + ' actividad(es) en ' + new Set(S.entries.map(e => e.date)).size + ' día(s)' : (text.trim() ? 'No encontré actividades' : '');
   renderCases(); renderOutputs(); renderMatriz();
 }
@@ -510,7 +618,7 @@ document.addEventListener('input', ev => {
 document.addEventListener('change', ev => {
   const t = ev.target;
   if (t.dataset.lab) { S.labels[t.dataset.lab] = t.value; renderOutputs(); return; }
-  if (t.dataset.cfgck) { S.cfg[t.dataset.cfgck] = t.checked; saveCfg(); renderOutputs(); return; }
+  if (t.dataset.cfgck) { S.cfg[t.dataset.cfgck] = t.checked; saveCfg(); renderOutputs(); renderMatriz(); return; }
   if (t.dataset.tpc) { S.cfg.tipos[t.dataset.tpc].camaleom = t.checked; saveCfg(); process(); }
 });
 
