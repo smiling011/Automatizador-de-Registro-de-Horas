@@ -7,7 +7,7 @@ const DEFAULTS = {
   funcionalSin: 'Camilo Garcia Analista PMO', proyectoSin: 'Servicio al cliente', tipoSin: 'Sin número de gestión',
   estado: 'Finalizado', causa: 'Integraciones', escalo: 'NO', casuistica: 'Configuración', criticidad: 'Baja',
   camHoras: 4, pmoLJ: 4.5, pmoV: 4, inicio: 7.5, finLJ: 17, finV: 16.5,
-  procesos: ['Flujos', 'Clases APEX', 'LWC', 'Configuracion'], procesoDef: 'Configuracion', matrizPref: ['IN', 'SR'], hojaAjustar: true, almuerzoIni: 13, almuerzoFin: 14, iaList: ['Agent Vibes', 'Coworker', 'Claude'], quitarNumeral: true, enterasConDecimal: false,
+  procesos: ['Flujos', 'Clases APEX', 'LWC', 'Configuracion'], procesoDef: 'Configuracion', matrizPref: ['IN', 'SR'], iaDef: 'Agent Vibes', pctDef: 10, hojaAjustar: true, almuerzoIni: 13, almuerzoFin: 14, iaList: ['Agent Vibes', 'Coworker', 'Claude'], quitarNumeral: true, enterasConDecimal: false,
   tipos: {
     IN: { tipo: 'Incidente', proyecto: 'Field Service', camaleom: true },
     SR: { tipo: 'Solicitud de servicio', proyecto: 'Servicio al cliente', camaleom: true }
@@ -268,18 +268,19 @@ function buildSheet(entries, cfg, cases, labels) {
 const MCOLS = ['Tipo de gestion', '# de gestion', 'Proceso', 'Responsable', 'Tiempo estimado', 'IA utilizada', 'Ahorro en horas', 'Ahorro en porcentaje'];
 /* txt: "10" o "10%" = % del tiempo del caso que ahorró la IA; "0,2h" = horas directas */
 function fmtAh(v) { return Number.isInteger(v) ? String(v) : v.toFixed(1).replace('.', ','); }
+function fmtPct(p) { return p.toFixed(1).replace('.', ','); }
 function calcAhorro(real, txt) {
   txt = String(txt || '').trim().toLowerCase().replace(',', '.').replace(/\s+/g, '');
   if (!txt) return null;
-  let pct, horas;
+  let horas;
   if (txt.endsWith('h')) {
     horas = parseFloat(txt); if (!(horas >= 0)) return null;
-    horas = Math.round(horas * 10 + 1e-9) / 10; pct = Math.min(100, Math.round(horas / real * 100));
   } else {
-    pct = parseFloat(txt); if (!(pct >= 0 && pct <= 100)) return null;
-    pct = Math.round(pct); horas = Math.round(real * pct / 100 * 10 + 1e-9) / 10;
+    const p = parseFloat(txt); if (!(p >= 0 && p <= 100)) return null;
+    horas = real * p / 100;
   }
-  return { ahorro: horas, pct };
+  horas = Math.min(real, Math.round(horas * 10 + 1e-9) / 10);     // 1,5 h x 10 % = 0,15 -> 0,2
+  return { ahorro: horas, pct: Math.round(horas / real * 1000) / 10 };   // 0,2 / 1,5 = 13,3 %
 }
 function buildMatriz(entries, cfg, mx) {
   const map = new Map();
@@ -293,10 +294,11 @@ function buildMatriz(entries, cfg, mx) {
     .sort((a, b) => dateKey(a.date).localeCompare(dateKey(b.date)) || a.code.localeCompare(b.code))
     .map(g => {
       const m = mx[g.key] || {};
-      const proceso = m.proceso || cfg.procesoDef, ia = m.ia || '';
-      const calc = ia ? calcAhorro(g.dur, m.sin) : null;
+      const proceso = m.proceso || cfg.procesoDef;
+      const ia = m.ia !== undefined ? m.ia : (cfg.iaDef || '');          // sin elegir: la IA por defecto
+      const calc = ia ? calcAhorro(g.dur, m.sin ? m.sin : String(cfg.pctDef)) : null;   // sin escribir: el % por defecto
       return { g, proceso, ia, sin: m.sin || '', calc,
-        row: [g.tipo, g.code, proceso, cfg.consultor, fmtNum(g.dur), ia, calc ? fmtAh(calc.ahorro) : '', calc ? String(calc.pct) : ''] };
+        row: [g.tipo, g.code, proceso, cfg.consultor, fmtNum(g.dur), ia, calc ? fmtAh(calc.ahorro) : '', calc ? fmtPct(calc.pct) : ''] };
     });
 }
 /* ---- total diario de la hoja: siempre 8,5 h (lun-jue) u 8 h (vie), nunca más ---- */
@@ -520,13 +522,17 @@ function renderMatriz() {
       list.map(o => '<option' + (o === val ? ' selected' : '') + '>' + esc(o) + '</option>').join('') + '</select>';
   };
   let h = '<div class="card"><h2>Matriz de IA <small>sale de los casos con código; una fila por caso y día</small></h2>' +
-    '<div class="note" style="margin-bottom:10px">Si usaste IA en el caso, escribe el porcentaje del tiempo que te ahorró (<span class="mono">10</span>, <span class="mono">20</span>…). Las horas de ahorro salen de aplicar ese porcentaje al tiempo del caso. También puedes escribir horas directas con una h (<span class="mono">0,2h</span>). Si no usaste IA, deja “ninguna” y el ahorro sale vacío.</div>' +
+    '<div class="row" style="margin:0 0 10px"><label class="ck">IA por defecto <select data-mxdef="iaDef" style="width:auto">' +
+      [''].concat(S.cfg.iaList).map(o => '<option value="' + esc(o) + '"' + (o === S.cfg.iaDef ? ' selected' : '') + '>' + (o ? esc(o) : 'ninguna') + '</option>').join('') + '</select></label>' +
+    '<label class="ck">% de ahorro por defecto <input type="text" data-mxdef="pctDef" value="' + esc(String(S.cfg.pctDef).replace('.', ',')) + '" style="width:70px"></label>' +
+    '<button type="button" data-mxreset="1">Aplicar a todos</button></div>' +
+    '<div class="note" style="margin-bottom:10px">Cada caso toma la IA y el % por defecto; cámbialos en la fila si hace falta (“ninguna” = no usé IA). Las horas de ahorro son ese % del tiempo del caso, redondeado a 0,1 h, y el porcentaje que se copia se recalcula con esas horas (por eso puede salir <span class="mono">13,3</span>). También puedes escribir horas directas con una h (<span class="mono">0,2h</span>).</div>' +
     '<div style="overflow-x:auto"><table><tr><th>Fecha</th><th>Caso</th><th>Tiempo</th><th>Proceso</th><th>IA utilizada</th><th style="width:130px">% de ahorro</th><th>Ahorro</th><th>%</th></tr>';
   rows.forEach((r, i) => {
     h += '<tr><td class="note">' + r.g.date + '</td><td class="mono">' + r.g.code + '</td><td>' + fmtNum(r.g.dur) + '</td>' +
       '<td>' + sel(r.g.key, 'proceso', r.proceso, S.cfg.procesos) + '</td>' +
       '<td>' + sel(r.g.key, 'ia', r.ia, S.cfg.iaList, 'ninguna') + '</td>' +
-      '<td><input type="text" data-mx="' + esc(r.g.key) + '" data-mf="sin" value="' + esc(r.sin) + '" placeholder="ej. 10"></td>' +
+      '<td><input type="text" data-mx="' + esc(r.g.key) + '" data-mf="sin" value="' + esc(r.sin) + '" placeholder="' + esc(String(S.cfg.pctDef)) + '"></td>' +
       '<td id="mxa' + i + '"></td><td id="mxp' + i + '"></td></tr>';
   });
   h += '</table></div><div id="mxOut" style="margin-top:14px"></div></div>';
@@ -539,7 +545,7 @@ function updateMxOut() {
   rows.forEach((r, i) => {
     const a = $('mxa' + i), p = $('mxp' + i);
     if (a) a.textContent = r.calc ? fmtAh(r.calc.ahorro) : '';
-    if (p) p.textContent = r.calc ? String(r.calc.pct) : '';
+    if (p) p.textContent = r.calc ? fmtPct(r.calc.pct) : '';
   });
   const faltan = rows.filter(r => r.ia && !r.calc).length;
   let h = faltan ? '<div class="banner">En ' + faltan + ' caso(s) elegiste IA pero falta el % de ahorro; el ahorro saldrá vacío.</div>' : '';
@@ -644,6 +650,10 @@ const EJ = `20/11/2026
 document.addEventListener('click', ev => {
   if (CAL.txt && !ev.target.closest('#calpop') && !ev.target.closest('[data-cal]')) cerrarCal();
   const t = ev.target.closest('button'); if (!t) return;
+  if (t.dataset.mxreset) {
+    buildMatriz(S.entries, S.cfg, S.mx).forEach(r => { const m = S.mx[r.g.key]; if (m) { delete m.ia; delete m.sin; } });
+    save('mx', S.mx); renderMatriz(); return;
+  }
   if (t.dataset.cal) { abrirCal(t.closest('.datebox').querySelector('input[type=text]'), t); return; }
   if (t.dataset.cnav) { const d = new Date(CAL.y, CAL.m + (+t.dataset.cnav), 1); CAL.y = d.getFullYear(); CAL.m = d.getMonth(); pintarCal(); return; }
   if (t.dataset.cd || t.dataset.choy || t.dataset.cborrar) {
@@ -708,6 +718,12 @@ document.addEventListener('input', ev => {
 });
 document.addEventListener('change', ev => {
   const t = ev.target;
+  if (t.dataset.mxdef) {
+    const k = t.dataset.mxdef;
+    if (k === 'pctDef') { const v = parseFloat(t.value.replace(',', '.')); if (!(v >= 0 && v <= 100)) { t.value = String(S.cfg.pctDef); return; } S.cfg.pctDef = v; }
+    else S.cfg[k] = t.value;
+    saveCfg(); renderMatriz(); return;
+  }
   if (t.dataset.lab) { S.labels[t.dataset.lab] = t.value; renderOutputs(); return; }
   if (t.dataset.cfgck) { S.cfg[t.dataset.cfgck] = t.checked; saveCfg(); renderOutputs(); renderMatriz(); return; }
   if (t.dataset.tpc) { S.cfg.tipos[t.dataset.tpc].camaleom = t.checked; saveCfg(); process(); }
