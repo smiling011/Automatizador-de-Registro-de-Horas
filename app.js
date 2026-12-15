@@ -320,6 +320,43 @@ function ajustarDias(entries, cfg) {
 function fueraJornada(entries, cfg) {
   return entries.filter(e => { const j = jornada(e.date, cfg); return e.start < j.ini || e.end > j.fin; });
 }
+/* ---- fechas: la barra se pone sola ---- */
+function maskFecha(v, borrando) {
+  const iso = /^\s*(\d{4})-(\d{2})-(\d{2})\s*$/.exec(v);
+  if (iso) return iso[3] + '/' + iso[2] + '/' + iso[1];
+  const max = [2, 2, 4], seg = ['', '', ''];
+  let i = 0, trailing = false;
+  for (const ch of v) {
+    if (/\d/.test(ch)) {
+      if (trailing) { i++; trailing = false; }
+      if (seg[i].length >= max[i]) continue;
+      seg[i] += ch;
+      if (seg[i].length === max[i] && i < 2) trailing = true;
+    } else if (seg[i] && i < 2 && !trailing) {
+      if (seg[i].length === 1) seg[i] = '0' + seg[i];
+      trailing = true;
+    }
+  }
+  let out = seg.slice(0, i + 1).join('/');
+  if (trailing && !borrando) out += '/';
+  return out;
+}
+function esFechaValida(v) {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(v || '');
+  if (!m) return false;
+  const d = +m[1], mo = +m[2], y = +m[3];
+  return y >= 2000 && mo >= 1 && mo <= 12 && d >= 1 && d <= diasMes(mo, y);
+}
+/* ---- calendario: 42 casillas, semana de lunes a domingo ---- */
+const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+function diasCal(y, m) {
+  const lead = (new Date(y, m, 1).getDay() + 6) % 7, out = [];
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(y, m, 1 - lead + i);
+    out.push({ s: pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + '/' + d.getFullYear(), n: d.getDate(), fuera: d.getMonth() !== m });
+  }
+  return out;
+}
 /*LOGIC_END*/
 
 /* ---------- almacenamiento ---------- */
@@ -375,11 +412,14 @@ function renderCases() {
   const codes = [];
   S.entries.forEach(e => { if (e.code && !codes.find(c => c.code === e.code)) codes.push(e); });
   if (codes.length) {
-    h += '<div class="card"><h2>2. Datos de los casos <small>la persona que creó el caso y sus fechas; se recuerdan para la próxima vez</small></h2><div style="overflow-x:auto"><table><tr><th style="width:110px">Caso</th><th>Funcional (quien creó el caso)</th><th style="width:140px">Fecha creación</th><th style="width:150px">Fecha máx. solución</th></tr>';
+    h += '<div class="card"><h2>2. Datos de los casos <small>la persona que creó el caso y sus fechas; se recuerdan para la próxima vez</small></h2><div style="overflow-x:auto"><table><tr><th style="width:110px">Caso</th><th>Funcional (quien creó el caso)</th><th style="width:200px">Fecha creación</th><th style="width:200px">Fecha máx. solución</th></tr>';
     codes.forEach(e => {
       const c = S.cases[e.code] || {};
       const inp = (f, ph) => '<input type="text" data-case="' + e.code + '" data-f="' + f + '" value="' + esc(c[f] || '') + '" placeholder="' + ph + '"' + (c[f] ? '' : ' class="miss"') + '>';
-      h += '<tr><td class="mono">' + e.code + '</td><td>' + inp('funcional', 'Nombre completo') + '</td><td>' + inp('creacion', 'dd/mm/aaaa') + '</td><td>' + inp('maxima', 'dd/mm/aaaa') + '</td></tr>';
+      const dinp = f => '<div class="datebox"><input type="text" inputmode="numeric" maxlength="10" data-mask="1" data-case="' + e.code + '" data-f="' + f + '" value="' + esc(c[f] || '') + '" placeholder="dd/mm/aaaa"' + (esFechaValida(c[f]) ? '' : ' class="miss"') + '>' +
+        '<button type="button" class="sm cal" data-cal="1" aria-label="Elegir fecha en el calendario" title="Elegir en el calendario">📅</button>' +
+        '</div>';
+      h += '<tr><td class="mono">' + e.code + '</td><td>' + inp('funcional', 'Nombre completo') + '</td><td>' + dinp('creacion') + '</td><td>' + dinp('maxima') + '</td></tr>';
     });
     h += '</table></div></div>';
   }
@@ -510,6 +550,39 @@ function updateMxOut() {
   out.innerHTML = h;
 }
 
+/* ---------- calendario rosa ---------- */
+const CAL = { txt: null, y: 0, m: 0 };
+function cerrarCal() { const p = $('calpop'); if (p) p.remove(); CAL.txt = null; }
+function abrirCal(txt, btn) {
+  if (CAL.txt === txt) { cerrarCal(); return; }
+  cerrarCal();
+  CAL.txt = txt;
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(txt.value);
+  const base = m && esFechaValida(txt.value) ? new Date(+m[3], +m[2] - 1, +m[1]) : new Date();
+  CAL.y = base.getFullYear(); CAL.m = base.getMonth();
+  const p = document.createElement('div');
+  p.id = 'calpop'; p.setAttribute('role', 'dialog'); p.setAttribute('aria-label', 'Calendario');
+  document.body.appendChild(p);
+  pintarCal();
+  const r = btn.getBoundingClientRect(), w = p.offsetWidth, vw = document.documentElement.clientWidth;
+  const left = Math.max(8, Math.min(r.right - w, vw - w - 8)) + window.scrollX;
+  p.style.left = left + 'px'; p.style.top = (r.bottom + window.scrollY + 8) + 'px';
+}
+function pintarCal() {
+  const p = $('calpop'); if (!p || !CAL.txt) return;
+  const sel = esFechaValida(CAL.txt.value) ? CAL.txt.value : '';
+  const t = new Date(), hoyS = pad(t.getDate()) + '/' + pad(t.getMonth() + 1) + '/' + t.getFullYear();
+  const nav = (n, l, a) => '<button type="button" class="nav" data-cnav="' + n + '" aria-label="' + a + '">' + l + '</button>';
+  let h = '<div class="ch">' + nav(-12, '«', 'Año anterior') + nav(-1, '‹', 'Mes anterior') + '<span class="ct">' + MESES[CAL.m] + ' ' + CAL.y + '</span>' + nav(1, '›', 'Mes siguiente') + nav(12, '»', 'Año siguiente') + '</div>';
+  h += '<div class="cgrid">' + ['LU', 'MA', 'MI', 'JU', 'VI', 'SA', 'DO'].map(d => '<span class="dow">' + d + '</span>').join('');
+  diasCal(CAL.y, CAL.m).forEach(d => {
+    h += '<button type="button" class="day' + (d.fuera ? ' out' : '') + (d.s === hoyS ? ' hoy' : '') + (d.s === sel ? ' sel' : '') + '" data-cd="' + d.s + '">' + d.n + '</button>';
+  });
+  h += '</div><div class="cf"><button type="button" class="lnk" data-cborrar="1">Borrar</button><button type="button" class="lnk" data-choy="1">Hoy 💖</button></div>';
+  p.innerHTML = h;
+}
+document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && CAL.txt) cerrarCal(); });
+
 /* ---------- ajustes ---------- */
 function renderSettings() {
   const c = S.cfg;
@@ -569,7 +642,17 @@ const EJ = `20/11/2026
 
 /* ---------- eventos ---------- */
 document.addEventListener('click', ev => {
+  if (CAL.txt && !ev.target.closest('#calpop') && !ev.target.closest('[data-cal]')) cerrarCal();
   const t = ev.target.closest('button'); if (!t) return;
+  if (t.dataset.cal) { abrirCal(t.closest('.datebox').querySelector('input[type=text]'), t); return; }
+  if (t.dataset.cnav) { const d = new Date(CAL.y, CAL.m + (+t.dataset.cnav), 1); CAL.y = d.getFullYear(); CAL.m = d.getMonth(); pintarCal(); return; }
+  if (t.dataset.cd || t.dataset.choy || t.dataset.cborrar) {
+    const hoy = new Date();
+    const v = t.dataset.cd || (t.dataset.choy ? pad(hoy.getDate()) + '/' + pad(hoy.getMonth() + 1) + '/' + hoy.getFullYear() : '');
+    const txt = CAL.txt; cerrarCal();
+    if (txt) { txt.value = v; txt.dispatchEvent(new Event('input', { bubbles: true })); }
+    return;
+  }
   if (t.dataset.cp != null) { copyText(S.copy[+t.dataset.cp], t); return; }
   if (t.dataset.cp2 != null) { copyText(S.copy2[+t.dataset.cp2], t); return; }
   if (t.dataset.adj) {
@@ -602,8 +685,16 @@ document.addEventListener('input', ev => {
   const t = ev.target;
   if (t.dataset.case) {
     const c = S.cases[t.dataset.case] = S.cases[t.dataset.case] || {};
-    c[t.dataset.f] = t.value.trim(); save('cases', S.cases);
-    t.classList.toggle('miss', !t.value.trim()); renderOutputs(); return;
+    if (t.dataset.mask) {
+      t.value = maskFecha(t.value, !!(ev.inputType && ev.inputType.indexOf('delete') === 0));
+      const ok = esFechaValida(t.value);
+      c[t.dataset.f] = ok ? t.value : '';                 // una fecha a medias no llega a la hoja
+      t.classList.toggle('miss', !ok);
+    } else {
+      c[t.dataset.f] = t.value.trim();
+      t.classList.toggle('miss', !t.value.trim());
+    }
+    save('cases', S.cases); renderOutputs(); return;
   }
   if (t.dataset.cfg) {
     const k = t.dataset.cfg; let v = t.value;
@@ -686,6 +777,7 @@ process();
   document.addEventListener('click', e => {
     const b = e.target.closest('button');
     if (b && (b.dataset.cp != null || b.dataset.cp2 != null)) explosion(e.clientX, e.clientY, 16, ['💖', '✨', '🎀', '💗', '⭐']);
+    else if (b && (b.dataset.cd || b.dataset.choy)) explosion(e.clientX, e.clientY, 10, ['💖', '✨', '🎀'])
     else if (b && b.id === 'btnProc') explosion(e.clientX, e.clientY, 22, ['💖', '✨', '💕', '🌸']);
     else if (!b) explosion(e.clientX, e.clientY, 5, ['💗', '✨']);
   });

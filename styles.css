@@ -126,6 +126,32 @@ button.sm{padding:2px 11px;font-size:12px;box-shadow:0 2px 0 var(--pink3)}
 .banner.b{background:var(--badbg);color:var(--bad);border-color:#ff9db4}
 .mono{font-family:var(--mono);font-size:12.5px}
 
+/* ---------- campo de fecha con calendario ---------- */
+.datebox{position:relative;display:flex;gap:6px;align-items:center}
+.datebox input[type=text]{flex:1;min-width:0}
+.datebox .cal{padding:2px 9px;font-size:15px;line-height:1.4}
+.datebox .hid{position:absolute;right:0;bottom:0;width:1px;height:1px;opacity:0;pointer-events:none;border:0;padding:0}
+
+/* ---------- calendario rosa ---------- */
+#calpop{position:absolute;z-index:100;width:300px;background:#fff;border:2px solid var(--pink3);border-radius:22px;padding:12px 12px 10px;
+  box-shadow:0 6px 0 var(--pink4),0 20px 40px rgba(224,33,138,.3);animation:abrir .18s ease-out}
+#calpop::before{content:"🎀";position:absolute;top:-16px;left:14px;font-size:24px}
+#calpop .ch{display:flex;align-items:center;justify-content:space-between;gap:4px;margin-bottom:8px}
+#calpop .ct{flex:1;text-align:center;font:400 17px "Pacifico",cursive;color:var(--pink);text-transform:capitalize;white-space:nowrap}
+#calpop .nav{padding:0;width:28px;height:28px;border-radius:50%;line-height:1;font-size:15px;box-shadow:0 2px 0 var(--pink3)}
+#calpop .cgrid{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;text-align:center}
+#calpop .dow{font-size:11px;font-weight:600;color:var(--pink);padding:4px 0}
+#calpop .day{padding:0;height:34px;border-radius:50%;border:2px solid transparent;background:transparent;box-shadow:none;color:var(--ink);font-size:13px}
+#calpop .day:hover{background:var(--pink4);transform:scale(1.12);box-shadow:none}
+#calpop .day:active{transform:scale(.95);box-shadow:none}
+#calpop .day.out{color:#d9a3c0}
+#calpop .day.hoy{border-color:var(--pink2);color:var(--pink);font-weight:600}
+#calpop .day.sel{background:linear-gradient(135deg,#ff4fa3,#e0218a);border-color:var(--pink);color:#fff;font-weight:600;box-shadow:0 3px 8px rgba(224,33,138,.4)}
+#calpop .cf{display:flex;justify-content:space-between;margin-top:8px;padding-top:6px;border-top:1px dashed var(--pink3)}
+#calpop .lnk{border:0;background:none;box-shadow:none;color:var(--pink);font-weight:600;padding:2px 8px}
+#calpop .lnk:hover{background:var(--pink5);transform:none;box-shadow:none}
+@keyframes abrir{from{opacity:0;transform:translateY(-6px) scale(.97)}to{opacity:1;transform:none}}
+
 /* ---------- tablas ---------- */
 table{border-collapse:collapse;width:100%}
 th,td{text-align:left;padding:6px 8px;border-bottom:1px dashed var(--pink4);vertical-align:middle}
